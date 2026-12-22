@@ -1,83 +1,85 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-import pandas as pd
 import io
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+import pandas as pd
+from fastapi import FastAPI, File, HTTPException, Response, UploadFile
+from pydantic import BaseModel
+
+from ai_engine import AIEngine, AIUnavailable
 from analyzer import DataAnalyzer
-from ai_engine import AIEngine
+from database import get_history, init_db, save_analysis
 from report_generator import ReportGenerator
-from database import init_db, save_analysis, get_history
 
-app = FastAPI(title="DataGuard AI Pro", version="1.0.0")
+READERS = {".csv": pd.read_csv, ".xlsx": pd.read_excel, ".xls": pd.read_excel, ".json": pd.read_json}
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
-# Initialize DB on startup
-init_db()
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="DataGuard AI Pro", version="2.1.0", lifespan=lifespan)
+
+
+class Question(BaseModel):
+    question: str
+    analysis: dict
+
+
+class ReportRequest(BaseModel):
+    analysis: dict
+    type: Literal["pdf", "excel"] = "pdf"
+
 
 @app.get("/")
 def root():
-    return {"message": "DataGuard AI Pro is running 🚀"}
+    return {"message": "DataGuard AI Pro is running"}
+
 
 @app.post("/analyze")
-async def analyze_file(file: UploadFile = File(...)):
-    # Read file
-    content = await file.read()
-    
-    try:
-        if file.filename.endswith(".csv"):
-            df = pd.read_csv(io.BytesIO(content))
-        elif file.filename.endswith((".xlsx", ".xls")):
-            df = pd.read_excel(io.BytesIO(content))
-        elif file.filename.endswith(".json"):
-            df = pd.read_json(io.BytesIO(content))
-        else:
-            raise HTTPException(status_code=400, 
-                              detail="Only CSV, Excel, JSON supported")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+def analyze_file(file: UploadFile = File(...)):
+    reader = READERS.get(Path(file.filename or "").suffix.lower())
+    if reader is None:
+        raise HTTPException(400, "Only CSV, Excel and JSON files are supported")
 
-    # Run analysis
-    analyzer = DataAnalyzer(df)
-    analysis = analyzer.run_full_analysis()
-    
-    # Get AI suggestions
-    ai = AIEngine()
-    suggestions = ai.get_suggestions(analysis)
-    analysis["ai_suggestions"] = suggestions
-    
-    # Save to DB
+    try:
+        analysis = DataAnalyzer(reader(io.BytesIO(file.file.read()))).run_full_analysis()
+    except Exception as exc:  # any parser can fail on a damaged file; the reason goes back to the user
+        raise HTTPException(400, f"Could not analyse this file: {exc}") from exc
+
+    # The quality checks never depend on the AI service being available.
+    try:
+        analysis["ai_suggestions"] = AIEngine().get_suggestions(analysis)
+    except AIUnavailable as exc:
+        analysis["ai_suggestions"] = ""
+        analysis["ai_notice"] = str(exc)
+
     save_analysis(file.filename, analysis)
-    
     return analysis
 
+
 @app.post("/query")
-async def natural_language_query(payload: dict):
-    question = payload.get("question")
-    analysis = payload.get("analysis")
-    
-    ai = AIEngine()
-    answer = ai.answer_question(question, analysis)
-    return {"answer": answer}
+def natural_language_query(body: Question):
+    try:
+        return {"answer": AIEngine().answer_question(body.question, body.analysis)}
+    except AIUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
 
 @app.post("/report")
-async def generate_report(payload: dict):
-    analysis = payload.get("analysis")
-    report_type = payload.get("type", "pdf")  # pdf or excel
-    
-    generator = ReportGenerator(analysis)
-    
-    if report_type == "pdf":
-        path = generator.generate_pdf()
-    else:
-        path = generator.generate_excel()
-    
-    return {"report_path": path}
+def generate_report(body: ReportRequest):
+    generator = ReportGenerator(body.analysis)
+    if body.type == "pdf":
+        return Response(generator.generate_pdf(), media_type="application/pdf")
+    return Response(
+        generator.generate_excel(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
 
 @app.get("/history")
-async def get_analysis_history():
+def get_analysis_history():
     return get_history()

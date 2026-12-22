@@ -1,15 +1,23 @@
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 import os
 from dotenv import load_dotenv
 import json
 
 load_dotenv()
 
+class AIUnavailable(Exception):
+    """The AI service is not configured or did not answer."""
+
+
 class AIEngine:
     def __init__(self):
+        api_key = os.getenv("GROQ_API_KEY")
+        if not api_key:
+            raise AIUnavailable("Set GROQ_API_KEY to turn on AI suggestions and questions.")
         self.client = OpenAI(
-            api_key=os.getenv("GROQ_API_KEY"),
-            base_url="https://api.groq.com/openai/v1"
+            api_key=api_key,
+            base_url="https://api.groq.com/openai/v1",
+            timeout=30,
         )
         self.model = "llama-3.3-70b-versatile"
     
@@ -36,13 +44,7 @@ class AIEngine:
         Be specific and technical.
         """
         
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=1500
-        )
-        
-        return response.choices[0].message.content
+        return self._complete(prompt, max_tokens=1500)
     
     def answer_question(self, question: str, analysis: dict) -> str:
         prompt = f"""
@@ -55,10 +57,15 @@ class AIEngine:
         Give a clear, concise answer.
         """
         
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=500
-        )
-        
+        return self._complete(prompt, max_tokens=500)
+
+    def _complete(self, prompt: str, max_tokens: int) -> str:
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=max_tokens,
+            )
+        except OpenAIError as exc:
+            raise AIUnavailable(f"The AI service did not answer ({type(exc).__name__}).") from exc
         return response.choices[0].message.content

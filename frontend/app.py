@@ -3,9 +3,9 @@ import requests
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import json
+import os
 
-API_URL = "http://127.0.0.1:8000"
+API_URL = os.getenv("API_URL", "http://127.0.0.1:8000")
 
 # ─── PAGE CONFIG ───
 st.set_page_config(
@@ -85,7 +85,7 @@ st.markdown('<div class="sub-header">Enterprise Dataset Intelligence Platform �
 # ─── SIDEBAR ───
 with st.sidebar:
     st.markdown("### 🛡️ DataGuard AI Pro")
-    st.caption("v2.0 — Enhanced Edition")
+    st.caption("v2.1")
     st.markdown("---")
     page = st.radio("Navigate", ["🏠 Home", "📊 Analyze", "💬 Ask AI", "📜 History"], label_visibility="collapsed")
     st.markdown("---")
@@ -136,6 +136,12 @@ def quality_label(score):
     else:
         return '<span class="pill pill-red">🔴 Critical Issues</span>'
 
+@st.cache_data(show_spinner=False)
+def fetch_report(analysis, kind):
+    res = requests.post(f"{API_URL}/report", json={"analysis": analysis, "type": kind}, timeout=60)
+    res.raise_for_status()
+    return res.content
+
 # ─── HOME PAGE ───
 if page == "🏠 Home":
     col1, col2, col3, col4 = st.columns(4)
@@ -181,7 +187,7 @@ elif page == "📊 Analyze":
     if uploaded_file:
         st.success(f"✅ File ready: **{uploaded_file.name}**")
 
-        if st.button("🔍 Analyze Dataset", type="primary", use_container_width=True):
+        if st.button("🔍 Analyze Dataset", type="primary", width="stretch"):
             with st.spinner("🤖 AI is scanning your dataset for quality issues..."):
                 try:
                     files = {"file": (uploaded_file.name, uploaded_file.getvalue())}
@@ -205,7 +211,7 @@ elif page == "📊 Analyze":
         # ── Top Row: Gauge + Key Metrics ──
         col_gauge, col_metrics = st.columns([1, 2])
         with col_gauge:
-            st.plotly_chart(quality_gauge(score), use_container_width=True, config={'displayModeBar': False})
+            st.plotly_chart(quality_gauge(score), width="stretch", config={'displayModeBar': False})
             st.markdown(f'<div style="text-align:center">{quality_label(score)}</div>', unsafe_allow_html=True)
 
         with col_metrics:
@@ -213,7 +219,7 @@ elif page == "📊 Analyze":
             m1.metric("📋 Total Rows", f"{info.get('rows', 0):,}")
             m2.metric("📊 Total Columns", info.get("columns", 0))
             m3, m4 = st.columns(2)
-            m3.metric("💾 File Size", f"{info.get('size_kb', 0)} KB")
+            m3.metric("💾 Size in Memory", f"{info.get('size_kb', 0)} KB")
             m4.metric("🔴 Duplicate Rows", data.get("duplicates", {}).get("count", 0))
 
         st.markdown("---")
@@ -238,8 +244,8 @@ elif page == "📊 Analyze":
                            color="Missing %", color_continuous_scale=["#22C55E", "#EAB308", "#EF4444"],
                            title="Missing Values by Column")
                 fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font_color="white")
-                st.plotly_chart(fig, use_container_width=True)
-                st.dataframe(df_missing, use_container_width=True, hide_index=True)
+                st.plotly_chart(fig, width="stretch")
+                st.dataframe(df_missing, width="stretch", hide_index=True)
             else:
                 st.success("🎉 No missing values found! Your data is complete.")
 
@@ -263,7 +269,7 @@ elif page == "📊 Analyze":
                 paper_bgcolor="rgba(0,0,0,0)", font_color="white",
                 annotations=[dict(text=f'{dup_count}', x=0.5, y=0.5, font_size=24, showarrow=False, font_color="white")]
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
         # Tab 3 - Inconsistencies
         with tab3:
@@ -291,19 +297,19 @@ elif page == "📊 Analyze":
             if suggestions:
                 st.markdown(suggestions)
             else:
-                st.info("Run analysis to get AI suggestions")
+                st.info(data.get("ai_notice", "Run analysis to get AI suggestions"))
 
         # Tab 6 - Executive Summary (NEW FEATURE)
         with tab6:
-            st.markdown("#### 📋 One-click summary for stakeholders & recruiters")
-            if st.button("✨ Generate Executive Summary", use_container_width=True):
+            st.markdown("#### 📋 One-click summary for stakeholders")
+            if st.button("✨ Generate Executive Summary", width="stretch"):
                 with st.spinner("Writing executive summary..."):
                     try:
                         q = ("Write a short executive summary (under 120 words) of this dataset's "
                              "quality for a non-technical stakeholder. Mention the quality score, "
                              "biggest risk, and one recommended next step.")
                         res = requests.post(f"{API_URL}/query", json={"question": q, "analysis": data})
-                        st.session_state["exec_summary"] = res.json().get("answer", "")
+                        st.session_state["exec_summary"] = res.json().get("answer") or res.json().get("detail", "")
                     except Exception as e:
                         st.error(f"Error: {str(e)}")
 
@@ -314,14 +320,13 @@ elif page == "📊 Analyze":
         st.markdown("---")
         st.markdown("### 📄 Download Reports")
         col1, col2 = st.columns(2)
-        with col1:
-            if st.button("📕 Download PDF Report", use_container_width=True):
-                res = requests.post(f"{API_URL}/report", json={"analysis": data, "type": "pdf"})
-                st.success(f"✅ PDF saved: {res.json().get('report_path')}")
-        with col2:
-            if st.button("📗 Download Excel Report", use_container_width=True):
-                res = requests.post(f"{API_URL}/report", json={"analysis": data, "type": "excel"})
-                st.success(f"✅ Excel saved: {res.json().get('report_path')}")
+        try:
+            col1.download_button("📕 Download PDF Report", fetch_report(data, "pdf"),
+                                 file_name="data-quality-report.pdf", mime="application/pdf", width="stretch")
+            col2.download_button("📗 Download Excel Report", fetch_report(data, "excel"),
+                                 file_name="data-quality-report.xlsx", width="stretch")
+        except requests.RequestException as e:
+            st.error(f"Could not create the reports: {e}")
 
 # ─── ASK AI PAGE ───
 elif page == "💬 Ask AI":
@@ -339,7 +344,7 @@ elif page == "💬 Ask AI":
         cols = st.columns(3)
         clicked_question = None
         for i, q in enumerate(suggested):
-            if cols[i].button(q, use_container_width=True):
+            if cols[i].button(q, width="stretch"):
                 clicked_question = q
 
         question = st.text_input("Or type your own question:",
@@ -347,13 +352,14 @@ elif page == "💬 Ask AI":
 
         final_question = clicked_question or question
 
-        if st.button("🤖 Ask AI", type="primary") and final_question:
+        ask = st.button("🤖 Ask AI", type="primary")
+        if (ask or clicked_question) and final_question:
             with st.spinner("AI is thinking..."):
                 res = requests.post(f"{API_URL}/query", json={
                     "question": final_question,
                     "analysis": st.session_state["analysis"]
                 })
-                answer = res.json().get("answer", "")
+                answer = res.json().get("answer") or res.json().get("detail", "")
                 st.markdown("### 💡 AI Answer:")
                 st.markdown(f'<div class="glass-card">{answer}</div>', unsafe_allow_html=True)
 
@@ -366,7 +372,7 @@ elif page == "📜 History":
             history = res.json()
             if history:
                 df_history = pd.DataFrame(history)
-                st.dataframe(df_history, use_container_width=True, hide_index=True)
+                st.dataframe(df_history, width="stretch", hide_index=True)
             else:
                 st.info("No analysis history yet — analyze a dataset to get started!")
         else:
