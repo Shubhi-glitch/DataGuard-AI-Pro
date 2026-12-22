@@ -1,11 +1,11 @@
 from sqlalchemy import create_engine, Column, String, Float, DateTime, Integer, Text
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import declarative_base, sessionmaker
 from datetime import datetime
 import json
+import os
 
 Base = declarative_base()
-engine = create_engine("sqlite:///dataguard.db")
+engine = create_engine(os.getenv("DATABASE_URL", "sqlite:///dataguard.db"))
 Session = sessionmaker(bind=engine)
 
 class AnalysisRecord(Base):

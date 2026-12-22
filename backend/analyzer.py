@@ -2,18 +2,27 @@ import pandas as pd
 import numpy as np
 from sklearn.ensemble import IsolationForest
 
+# Isolation Forest scores run from about -0.4 (ordinary) to -1 (isolated). A fixed cut-off flags
+# rows that really stand out. A fixed share, such as "the worst 5%", would flag clean data too.
+ANOMALY_CUTOFF = -0.65
+MIN_ROWS_FOR_ANOMALIES = 20
+
+
 class DataAnalyzer:
     def __init__(self, df: pd.DataFrame):
+        if df.empty:
+            raise ValueError("The dataset has no rows")
         self.df = df
-    
+
     def run_full_analysis(self):
+        self._anomalies = self.detect_anomalies()
         return {
             "basic_info": self.get_basic_info(),
             "missing_values": self.check_missing_values(),
             "duplicates": self.check_duplicates(),
             "data_types": self.check_data_types(),
             "inconsistencies": self.check_inconsistencies(),
-            "anomalies": self.detect_anomalies(),
+            "anomalies": self._anomalies,
             "quality_score": self.calculate_quality_score(),
             "column_profiles": self.profile_columns(),
         }
@@ -41,7 +50,7 @@ class DataAnalyzer:
         return {
             "count": duplicate_count,
             "percentage": round((duplicate_count / len(self.df)) * 100, 2),
-            "duplicate_rows": self.df[self.df.duplicated()].head(5).to_dict()
+            "duplicate_rows": self.df[self.df.duplicated()].head(5).astype(str).to_dict(orient="records")
         }
     
     def check_data_types(self):
@@ -50,35 +59,40 @@ class DataAnalyzer:
     
     def check_inconsistencies(self):
         issues = {}
-        for col in self.df.select_dtypes(include="object").columns:
+        for col in self.df.select_dtypes(exclude=["number", "bool", "datetime"]).columns:
             # Check mixed cases
             unique_vals = self.df[col].dropna().unique()
-            lower_vals = [str(v).lower() for v in unique_vals]
-            if len(set(lower_vals)) < len(unique_vals):
-                issues[col] = "Mixed case inconsistency detected"
+            trimmed = {str(v).strip() for v in unique_vals}
+            if len({v.lower() for v in trimmed}) < len(trimmed):
+                found = ["Mixed case"]
+            else:
+                found = []
             
             # Check extra spaces
             if any(str(v) != str(v).strip() for v in unique_vals):
-                issues[col] = issues.get(col, "") + " | Extra spaces detected"
+                found.append("Extra spaces")
+            if found:
+                issues[col] = ", ".join(found)
         
         return issues
     
     def detect_anomalies(self):
-        anomalies = {}
-        numeric_cols = self.df.select_dtypes(include=np.number).columns
-        
-        if len(numeric_cols) > 0:
-            clf = IsolationForest(contamination=0.05, random_state=42)
-            numeric_data = self.df[numeric_cols].fillna(0)
-            predictions = clf.fit_predict(numeric_data)
-            anomaly_count = int((predictions == -1).sum())
-            anomalies["total_anomalies"] = anomaly_count
-            anomalies["anomaly_percentage"] = round(
-                (anomaly_count / len(self.df)) * 100, 2
-            )
-        
-        return anomalies
-    
+        numeric = self.df.select_dtypes(include="number")
+        numeric = numeric.replace([np.inf, -np.inf], np.nan).dropna(axis=1, how="all")
+        if numeric.shape[1] == 0 or len(numeric) < MIN_ROWS_FOR_ANOMALIES:
+            return {}
+
+        # Fill gaps with the median, so a missing value is not mistaken for an outlier.
+        numeric = numeric.fillna(numeric.median())
+        scores = IsolationForest(random_state=42).fit(numeric).score_samples(numeric)
+        flagged = np.flatnonzero(scores < ANOMALY_CUTOFF)
+        worst_first = flagged[np.argsort(scores[flagged])]
+        return {
+            "total_anomalies": int(len(flagged)),
+            "anomaly_percentage": round(len(flagged) / len(self.df) * 100, 2),
+            "row_numbers": [int(i) + 1 for i in worst_first[:10]],
+        }
+
     def calculate_quality_score(self):
         score = 100
         
@@ -95,7 +109,7 @@ class DataAnalyzer:
         score -= min(inconsistency_count * 5, 25)
         
         # Deduct for anomalies
-        anomalies = self.detect_anomalies()
+        anomalies = getattr(self, "_anomalies", None) or self.detect_anomalies()
         anomaly_pct = anomalies.get("anomaly_percentage", 0)
         score -= min(anomaly_pct, 25)
         
@@ -105,7 +119,7 @@ class DataAnalyzer:
         profiles = {}
         for col in self.df.columns:
             profile = {"dtype": str(self.df[col].dtype)}
-            if self.df[col].dtype in [np.float64, np.int64]:
+            if pd.api.types.is_numeric_dtype(self.df[col]) and not pd.api.types.is_bool_dtype(self.df[col]):
                 profile.update({
                     "min": float(self.df[col].min()) if not pd.isna(self.df[col].min()) else None,
                     "max": float(self.df[col].max()) if not pd.isna(self.df[col].max()) else None,
@@ -115,7 +129,7 @@ class DataAnalyzer:
             else:
                 profile.update({
                     "unique_values": int(self.df[col].nunique()),
-                    "top_values": self.df[col].value_counts().head(3).to_dict()
+                    "top_values": {str(k): int(v) for k, v in self.df[col].value_counts().head(3).items()}
                 })
             profiles[col] = profile
         return profiles
